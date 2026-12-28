@@ -40,20 +40,46 @@ interface ConversationDetailDialogProps {
 
 const PAGE_SIZE = 50;
 
+// One state for the thread and its counts, so that a live event is checked for
+// duplicates and counted in the same update.
+interface Conversation {
+  stats: UserStats | null;
+  messages: MessageRow[];
+  messagesTotal: number;
+}
+
+const EMPTY_CONVERSATION: Conversation = { stats: null, messages: [], messagesTotal: 0 };
+
+function addMessage(prev: Conversation, message: MessageRow): Conversation {
+  if (prev.messages.some((m) => m.id === message.id)) return prev;
+  const isIn = message.direction === "incoming";
+  return {
+    messages: [...prev.messages, message],
+    messagesTotal: prev.messagesTotal + 1,
+    stats: prev.stats && {
+      ...prev.stats,
+      messages_total: prev.stats.messages_total + 1,
+      messages_incoming: prev.stats.messages_incoming + (isIn ? 1 : 0),
+      messages_outgoing: prev.stats.messages_outgoing + (isIn ? 0 : 1),
+      last_message_at: message.created_at,
+    },
+  };
+}
+
 export function ConversationDetailDialog({
   userId,
   onClose,
   onDeleted,
 }: ConversationDetailDialogProps) {
-  const [stats, setStats] = useState<UserStats | null>(null);
+  const [conversation, setConversation] = useState(EMPTY_CONVERSATION);
+  const { stats, messages, messagesTotal } = conversation;
   const [loadingStats, setLoadingStats] = useState(false);
-  const [messages, setMessages] = useState<MessageRow[]>([]);
-  const [messagesTotal, setMessagesTotal] = useState(0);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const prevScrollHeightRef = useRef<number | null>(null);
+  const stickToBottomRef = useRef(false);
 
   // Reset state during render when a new user is opened (React's "adjust state
   // when props change" pattern); the effect below then loads stats + messages.
@@ -61,9 +87,7 @@ export function ConversationDetailDialog({
   if (userId !== prevUserId) {
     setPrevUserId(userId);
     if (userId != null) {
-      setStats(null);
-      setMessages([]);
-      setMessagesTotal(0);
+      setConversation(EMPTY_CONVERSATION);
       setLoadingStats(true);
       setLoadingMessages(true);
     }
@@ -76,7 +100,7 @@ export function ConversationDetailDialog({
 
     getUserStats(userId)
       .then((data) => {
-        if (!cancelled) setStats(data);
+        if (!cancelled) setConversation((prev) => ({ ...prev, stats: data }));
       })
       .catch((err) => {
         if (!cancelled) {
@@ -90,8 +114,11 @@ export function ConversationDetailDialog({
     listMessages({ user_id: userId, sort: "created_desc", limit: PAGE_SIZE, offset: 0 })
       .then((page) => {
         if (cancelled) return;
-        setMessages([...page.items].reverse());
-        setMessagesTotal(page.total);
+        setConversation((prev) => ({
+          ...prev,
+          messages: [...page.items].reverse(),
+          messagesTotal: page.total,
+        }));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -117,13 +144,18 @@ export function ConversationDetailDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadingMessages, userId]);
 
-  // Preserve scroll position when older messages are prepended.
+  // Preserve scroll position when older messages are prepended, and follow live
+  // messages. Scrolling before the paint matters for the second: a turn sends two
+  // messages at once, and the second one must find the thread at the bottom.
   useLayoutEffect(() => {
-    if (prevScrollHeightRef.current != null && scrollerRef.current) {
-      const el = scrollerRef.current;
+    const el = scrollerRef.current;
+    if (prevScrollHeightRef.current != null && el) {
       el.scrollTop = el.scrollHeight - prevScrollHeightRef.current;
       prevScrollHeightRef.current = null;
+    } else if (stickToBottomRef.current && el) {
+      el.scrollTop = el.scrollHeight;
     }
+    stickToBottomRef.current = false;
   }, [messages]);
 
   const handleLoadOlder = useCallback(async () => {
@@ -140,7 +172,10 @@ export function ConversationDetailDialog({
       if (scrollerRef.current) {
         prevScrollHeightRef.current = scrollerRef.current.scrollHeight;
       }
-      setMessages((prev) => [...[...page.items].reverse(), ...prev]);
+      setConversation((prev) => ({
+        ...prev,
+        messages: [...[...page.items].reverse(), ...prev.messages],
+      }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load older messages");
     } finally {
@@ -154,41 +189,27 @@ export function ConversationDetailDialog({
       (event) => {
         if (userId == null) return;
         if (event.type === "message.created" && event.message.user_id === userId) {
-          // Defensive id-based dedupe: even if the same WS event were
-          // dispatched twice, we only want one bubble + one stat increment.
-          let inserted = false;
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === event.message.id)) return prev;
-            inserted = true;
-            return [...prev, event.message];
-          });
-          if (!inserted) return;
           const el = scrollerRef.current;
-          const nearBottom =
-            !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          setMessagesTotal((t) => t + 1);
-          setStats((prev) => {
-            if (!prev) return prev;
-            const isIn = event.message.direction === "incoming";
-            return {
-              ...prev,
-              messages_total: prev.messages_total + 1,
-              messages_incoming: prev.messages_incoming + (isIn ? 1 : 0),
-              messages_outgoing: prev.messages_outgoing + (isIn ? 0 : 1),
-              last_message_at: event.message.created_at,
-            };
-          });
-          if (nearBottom && el) {
-            requestAnimationFrame(() => {
-              el.scrollTop = el.scrollHeight;
+          stickToBottomRef.current =
+            el != null && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          setConversation((prev) => addMessage(prev, event.message));
+        } else if (event.type === "message.deleted" && event.user_id === userId) {
+          setConversation((prev) => ({
+            ...prev,
+            messages: prev.messages.filter((m) => m.id !== event.id),
+            messagesTotal: Math.max(0, prev.messagesTotal - 1),
+          }));
+          // The event has only the id, and the message may not be loaded, so ask
+          // the API for the new stats.
+          getUserStats(userId)
+            .then((data) => {
+              setConversation((prev) =>
+                prev.stats?.user.id === data.user.id ? { ...prev, stats: data } : prev,
+              );
+            })
+            .catch(() => {
+              // Keep the old stats: they are right again when the dialog reopens.
             });
-          }
-        } else if (event.type === "message.deleted") {
-          setMessages((prev) => {
-            if (!prev.some((m) => m.id === event.id)) return prev;
-            return prev.filter((m) => m.id !== event.id);
-          });
-          setMessagesTotal((t) => Math.max(0, t - 1));
         } else if (event.type === "user.deleted" && event.id === userId) {
           onClose();
         }

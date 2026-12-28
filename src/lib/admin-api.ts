@@ -44,7 +44,7 @@ export interface AgentMessageRow {
   created_at: string | null;
 }
 
-export type KnowledgeBaseType = "hobbies" | "foods";
+export type KnowledgeBaseType = "hobbies" | "favorite_foods" | "professional_experience";
 
 export interface KnowledgeBaseRow {
   id: number;
