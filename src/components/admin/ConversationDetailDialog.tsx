@@ -194,12 +194,13 @@ export function ConversationDetailDialog({
             el != null && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           setConversation((prev) => addMessage(prev, event.message));
         } else if (event.type === "message.deleted" && event.user_id === userId) {
+          stickToBottomRef.current = false;
           setConversation((prev) => ({
             ...prev,
             messages: prev.messages.filter((m) => m.id !== event.id),
             messagesTotal: Math.max(0, prev.messagesTotal - 1),
           }));
-          // The event has only the id, and the message may not be loaded, so ask
+          // The event has no direction, and the message may not be loaded, so ask
           // the API for the new stats.
           getUserStats(userId)
             .then((data) => {
