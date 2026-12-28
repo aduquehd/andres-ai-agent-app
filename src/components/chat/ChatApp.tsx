@@ -753,7 +753,7 @@ export function ChatApp() {
                 </li>
                 <li>
                   <span>02</span>
-                  PydanticAI · OpenAI
+                  Claude · OpenAI embeddings
                 </li>
                 <li>
                   <span>03</span>

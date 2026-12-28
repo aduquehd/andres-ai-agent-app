@@ -11,7 +11,7 @@ import {
   type KnowledgeBaseType,
 } from "@/lib/admin-api";
 
-const TYPES: KnowledgeBaseType[] = ["hobbies", "foods"];
+const TYPES: KnowledgeBaseType[] = ["hobbies", "favorite_foods", "professional_experience"];
 
 interface Props {
   initial?: KnowledgeBaseRow | null;
